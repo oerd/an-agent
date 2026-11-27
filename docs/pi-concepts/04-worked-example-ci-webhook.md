@@ -60,7 +60,7 @@ execute(args, api):
 
 cancel(args, api):
     if api.checkpoint exists:   ci.cancel(api.checkpoint.build_id)       # stopped while parked
-    else:                       ci.cancel_by_key(api.memo("ci.run"))     # cut off before a park was stored
+    else:                       ci.cancel_by_key(api.memo("ci.run"))     # safety net: no park checkpoint to read
 ```
 
 Two things about its shape matter more than any line in it:
@@ -110,7 +110,8 @@ point and set one alarm.
 | 13 | The `parked` phase commits intent again (this time including the wake reason and the park's checkpoint), then runs `execute` from the top with the same arguments. It reads the signal, finds the value, and returns a normal result. | One commit: the tool-result transcript entry, the slot marked done, the tool task terminal with outcome *completed*. |
 | 14 | The generation's wait is satisfied. It ends the tool round and hands the run to a successor generation task, which calls the model with the tool result in context. The model answers "CI is green.". | The answer entry is committed, the submission settles as *done*, and the run marker is removed. The conversation is idle. |
 
-The script shows the two delivery results and the text of the tool result.
+The script shows the two delivery results and the text of the tool result. Steps 11 and 12 can happen in either
+order; the retry is answered `duplicate` either way, because a consumed key still holds its value.
 
 ### Act 4: Stop while parked
 
@@ -169,15 +170,19 @@ The script shows the builds (build-1 untouched, build-2 cancelled) and the abort
   new key.
 - **...the webhook arrived before the park was stored?** The value is stored on the task anyway (an *early signal*).
   When the sleep on that key is committed, it wakes at once.
-- **...no webhook arrived for two hours?** The deadline wakes the task with reason `expired` and closes the key. The
+- **...no webhook arrived for two hours?** At the first scheduling pass after the deadline (in this script's setup,
+  when the host's own alarm resumes the harness), the task wakes with reason `expired` and the key is closed. The
   tool reads "expired" and returns an error result. A webhook that arrives later is told `closed`.
 - **...the process is gone when the webhook arrives?** Delivering a signal needs an open harness. The host starts a
   process, opens the storage, and then delivers. Nothing is lost by the delay, because the wait is in storage.
 - **...the process restarts while the call is parked?** No tool code runs at all. A sleeping task is not "cut off", so
   it is not counted as a restart either.
-- **...the user presses Stop during the first run, before any park exists?** `cancel` does not run for a first run
-  that was cut off before it parked. The only handle on that build is the idempotency key, which is why the example's
-  `cancel` has a second branch that cancels by key.
+- **...the user presses Stop during the first run, before any park is stored?** There are two cases. If `execute`
+  still returns its park, the abort mark makes the harness refuse to store it, and the harness calls `cancel` once, in
+  that run, with the park's checkpoint. The build is cancelled by id. If the run is cut off before that (by a crash,
+  say), no `cancel` runs at all for a first run. The memoized key is then the only handle on the build, and whoever
+  cleans up has to use it. By the spec's rules `cancel` always has a park's checkpoint to read when it runs for this
+  tool, so the by-key branch in the example's `cancel` is a safety net, not a path this script takes.
 
 ## The same idea in ninety lines
 
@@ -193,8 +198,9 @@ with one phase that counts to five:
 5. A third harness waits for the task. Waiting starts scheduling; tick 2's phase runs again, sees its memo, and does
    not print twice. The count completes.
 
-Phase reruns from the top, memo prevents the duplicate effect, sleep survives the restart. Everything in example 40
-is this, plus a model and the outside world.
+A phase reruns from the top, and a memo prevents the duplicate effect. Everything in example 40 is this, plus a
+model, a durable wait and the outside world. (For a sleeping task that actually crosses a restart, see the third
+scenario of `23-child-tasks.ts`.)
 
 ## Other examples worth reading
 

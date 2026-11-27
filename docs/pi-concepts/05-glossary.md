@@ -3,7 +3,7 @@
 Three alphabetical lists: general terms, `pi-durable` terms, and Chord terms. The section numbers point into
 chapters 1 to 3. Words in `code font` are upstream identifiers.
 
-Several words mean different things in the two packages. They are marked **(two meanings)** and appear in both lists.
+Several words have two meanings, often one in each package. They are marked **(two meanings)**.
 
 ## General terms
 
@@ -68,7 +68,7 @@ Several words mean different things in the two packages. They are marked **(two 
 | **Handover** | Moving a running task to newly installed code at a phase boundary. (1.12) |
 | **Harness** | A Session plus the scheduler and agent machinery. The object a program opens. (1.2) |
 | **Head** | A marker on an entry saying where the model's context now starts. (2.3) |
-| **Hook** | A question a built-in task asks extensions before it commits a decision. (2.9) |
+| **Hook** | A question a task asks its conversation's selected extensions before it commits a decision. The built-in tasks define the standard ones. (2.9) |
 | **Hook task** | A durable task that a generation hook asks for, owned and awaited by the generation. (2.9) |
 | **Host** **(two meanings)** | The program that embeds the harness. (2.16) |
 | **Inbox** | The built-in document holding a conversation's queued submissions. (2.4) |
@@ -107,7 +107,7 @@ Several words mean different things in the two packages. They are marked **(two 
 | **Signal key** | The name of one wait. It is empty, holds a value, is consumed, or is expired. (1.8) |
 | **Slot** | A tool call's row in the live document: status, bounded output, details. (2.5) |
 | **Steer** | Queued input that joins the work in progress after the current tool round. (2.4) |
-| **Step rule** | The check before every phase: progress, or the task is faulted. (1.4) |
+| **Step rule** | The check after every phase: a new state, or the task is faulted. (1.4) |
 | **Storage** | The persistence backend behind the Session. (2.15) |
 | **Submission** | The durable form of "please do this": an input, a write, or a continue. (2.4) |
 | **System entry** | A transcript entry that patches the system prompt or the tool list. (2.10) |
@@ -132,14 +132,14 @@ Several words mean different things in the two packages. They are marked **(two 
 | **Adopt, adoption** | Switching memory to a prepared or committed value. The only change of authority. (3.2, 3.6) |
 | **Archive** | A complete export of a store. (3.4) |
 | **Attempt** | One activation of an object on one version of its code. (3.3) |
-| **Batch** **(two meanings)** | A host's single synchronous unit of adopting changes and notifying consumers. (3.6) |
+| **Batch** **(two meanings)** | A host's single synchronous unit of adopting changes and notifying consumers. (3.8) |
 | **Contract** | An object type: name, version, params, members. A runtime value. (3.3) |
 | **Derive** | A pure value computed from watchables. (3.4) |
 | **Document** | A named JSON value owned by one object. The same engine idea as the durable one. (3.3) |
 | **Event** | A fire-and-forget member, delivered at most once. (3.4) |
 | **Facet** | A plugin's declarations for one kind of host. (3.3) |
 | **Factory** | A synchronous function without effects that declares an object's parts. (3.3) |
-| **Fate** | What a reload does to each object: ended, retried, or restarted. (3.6) |
+| **Fate** | What a reload does to each object of a changed or removed plugin: ended, retried, restarted, or parked. (3.6) |
 | **Fingerprint** | A hash of a contract's or schema's normalised shape, to catch "same version, different shape". |
 | **Host** **(two meanings)** | One participant in the application: a server, a worker or a client. (3.3) |
 | **Host-lifetime object** | A local object with empty params, living as long as its host. The only home for persisted data. (3.4) |
@@ -161,7 +161,7 @@ Several words mean different things in the two packages. They are marked **(two 
 | **Replica** | Anything that reaches the same value by applying the same operations in order. (3.2) |
 | **Root scope** | A call scope for code outside objects. (3.4) |
 | **Route** | A host's rule for reaching hosts of a kind. (3.4) |
-| **Routine** | An object's standing reaction to a source. An idempotent reconciler. (3.4) |
+| **Routine** | An object's standing behaviour: a reaction to each value of a source, or a function that runs once the object is live. Written as an idempotent reconciler. (3.4) |
 | **Seal** | Closing an attempt so it accepts no new work. (3.4) |
 | **Store** | A host's one transactional database. (3.3) |
 | **Tracker** | The authority for one JSON value: begin a change, prepare, adopt. (3.2) |

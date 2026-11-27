@@ -5,19 +5,21 @@ the rest restates what upstream does or says.
 
 ## 6.1 First decision: which Pi?
 
-There are two separate agent designs in the repository, and they share only the model library.
+There are two separate agent designs in the repository. They share the model library and a few small utility
+packages, and nothing else.
 
 | | Classic | Durable |
 |---|---|---|
-| Packages | `pi-agent-core` (about 2,500 lines of source) under `pi-coding-agent` (about 86,000) | `pi-durable` (about 36,000), optionally on `chord` (about 75,000) |
+| Packages | `pi-agent-core` (about 2,500 lines of source) under `pi-coding-agent` (about 86,000) | `pi-durable` (about 36,000), built on a few modules of `chord` (about 71,000 in all) |
 | Agent state | In memory, in one process | In storage, as commits and tasks |
 | Status | The `pi` command people install | Marked experimental; used by the apps `p2` and `p3` |
 
 These notes cover the durable design only. The shipped command's own concepts (extensions, skills, prompt templates,
 themes, RPC mode) are documented under `packages/coding-agent/docs` and were not part of this study.
 
-A port of the durable design does not need Chord. It needs the six small modules listed in section 3.2. Port Chord
-only if you have Chord's problem: one application across several processes with code reloaded while it runs.
+A port of the durable design does not need the Chord runtime. It needs the six modules listed in section 3.2, of
+which only change tracking is sizeable. Port the rest of Chord only if you have Chord's problem: one application
+across several processes with code reloaded while it runs.
 
 ## 6.2 The invariants to carry over
 
@@ -28,18 +30,23 @@ If a port keeps these, it is the same design, whatever its API looks like.
 3. **Store, then show.** Nothing is observable before it is durable. The only exception is progress explicitly marked
    as cheap to lose.
 4. **Effects outside commits.** A commit callback only reads and writes Session state.
-5. **Publication in commit order**, and memory never behind or ahead of a complete prefix of the log.
+5. **Publication in commit order.** Memory always shows a complete prefix of the log, plus whatever deferred progress
+   it is holding.
 6. **Immutable history.** Transcript entries never change. Ids are never reused and are ordered by creation.
 7. **A task is a record first.** Its code can be re-entered from the last checkpoint by any process.
-8. **Progress or fault.** A phase that commits nothing new ends the task.
-9. **Only a task writes its own state**; only the scheduler reserves, recovers and finalises; anyone else can only
-   mark an abort.
-10. **Waits are stored states.** Nothing waits in memory for anything slow.
+8. **Progress or fault.** A phase that returns without committing a different state (a new checkpoint, a wait, a
+   sleep or an outcome) faults the task. Writing only a memo or a document does not count.
+9. **Only a task writes its own state**; only the scheduler reserves, recovers and finalises. Anyone else can only
+   mark an abort or deliver a signal.
+10. **Waits can be stored states.** A phase never waits for time in memory, and tasks and tool calls can park. A few
+    in-memory waits remain legal, and each holds a process for as long as it lasts.
 11. **Ownership is a tree.** Abort flows down; an owner finishes only after what it owns; cleanup runs bottom-up.
-12. **Names in storage, code in the program.** Missing code blocks work; it never destroys it.
+12. **Names in storage, code in the program.** A task whose code is missing is blocked, never ended. (A tool call
+    whose tool has gone ends with an error result instead.)
 13. **Crashes are counted and bounded**; clean closes are not counted.
-14. **Idempotency is the author's job, and the system says where it is needed**: it never reruns code that was not
-    declared safe to rerun.
+14. **Idempotency is the author's job, and the system says where it is needed.** Phases, hooks, gates, `cancel` and
+    abort handlers can all run again, so they must be idempotent. The one thing that reruns only by declaration is a
+    tool's `execute` after a crash.
 15. **A storage failure is fatal to the open Session.** Recovery is always "reopen".
 
 ## 6.3 What the language has to provide
@@ -68,7 +75,7 @@ detail, this is the requirement behind it.
 |---|---|
 | Microtask and macrotask ordering of callbacks | A commit's observers, and the continuations of waits it resolves, run before the next commit is published. |
 | Proxy-based drafts | Any way to record edits as operations and to invalidate the handle when the transaction ends. An explicit edit API does it. |
-| "Immutable by convention, nothing frozen" | Real immutable or persistent data structures, if the language has them. |
+| Shared values that callers are trusted not to mutate (document and watch values are not frozen; record reads are) | Real immutable or persistent data structures, if the language has them. |
 | Branded numeric id types | Distinct id types per record kind. At runtime they are plain numbers. |
 | `AbortSignal` | A cancellation token. |
 | Promises that resolve "once stored" | A way to await a commit's durability. |
@@ -78,32 +85,32 @@ detail, this is the requirement behind it.
 | A QuickJS sandbox for code mode | A deterministic interpreter: virtual clock, seeded randomness. |
 | The Photon image library, BM25 tool search, token budgets | Optional features. |
 | Every numeric default (100 ms, 1 s, 5 restarts, 50 and 100 entries, 10,000 operations) | Tunables. |
-| No savepoints (because one target backend lacks them) | Why storage has "store a prefix" semantics. A backend with savepoints must still present that behaviour. |
+| No savepoints (one target backend has none) | Why every batch is checked in full before it writes anything, so a refused batch leaves nothing behind. The "store a prefix" rule itself comes from each batch being an independent commit. |
 
 ## 6.5 A build order
 
 Upstream's own examples `00` to `12` introduce the layers one at a time, and Chord's authors recorded that building
 bottom-up in layers failed them (section 3.9). Both point the same way: build thin end-to-end slices, each ending in
-something runnable. One possible order follows. The "shows it works" column names the upstream example whose behaviour
-the slice should reproduce.
+something runnable. One possible order follows. The last column names the closest upstream example. Each covers part
+of its slice, not all of it.
 
-| # | Slice | Shows it works |
+| # | Slice | Closest upstream example |
 |---|---|---|
-| 1 | The storage contract, an in-memory backend, and a test suite written against the contract, not the backend. | The suite passes. |
-| 2 | The Session: the line, atomic commits, conversations, entries, the id allocator. | `00-conversation` |
-| 3 | Documents, stored as whole values for now. Drafts, scopes, retirement. | `01-documents` |
+| 1 | The storage contract, an in-memory backend, and a test suite written against the contract, not the backend. | The upstream storage conformance suite. |
+| 2 | The Session: the line, atomic commits, conversations, entries, the id allocator. | `00-conversation` (entries first appear in `01-documents`) |
+| 3 | Documents, stored as whole values for now. Drafts, scopes, retirement. | `01-documents` (one conversation document; no retirement) |
 | 4 | Tasks: definition, registry, reservation, phases, the step rule, outcomes, waiting for a result. | `11-tasks` |
-| 5 | A persistent backend and recovery: reconciliation at open, memos, durable sleep, the injected clock. | `12-recovery` |
-| 6 | Ownership: child tasks, join policies, `completing`, the abort protocol and cascade. | `23-child-tasks` |
+| 5 | A persistent backend and recovery: reconciliation at open, memos, durable sleep, the injected clock. | `12-recovery` (close and reopen; the injected clock first appears in `39-ask-a-person`) |
+| 6 | Ownership: child tasks, join policies, `completing`, the abort protocol and cascade. | `23-child-tasks` (`failFast` only) |
 | 7 | Signals, wake reasons, the host wake report. | `38-signals`, `39-ask-a-person` |
-| 8 | The agent: context derivation, submissions and the inbox, the generation and tool tasks, with a scripted fake model. | `13-chat`, `16-coding-tools`, `19-inbox` |
-| 9 | Tool recovery: intent, replay policy, `interrupted` results, the restart limit, parks and `cancel`. | `40-tool-waits-for-webhook` |
-| 10 | Extensions, hooks, gates, reload and handover. | `09-registry-reload`, `30-reload-and-restart`, `44-approval-gate` |
+| 8 | The agent: context derivation, submissions and the inbox, the generation and tool tasks, with a scripted fake model. | `08-context`, `13-chat`, `16-coding-tools`, `19-inbox` |
+| 9 | Tool recovery: intent, replay policy, `interrupted` results, the restart limit, parks and `cancel`. | `40-tool-waits-for-webhook` (the replay-safe path only; no example shows `interrupted` or the restart limit) |
+| 10 | Extensions, hooks, gates, reload and handover. | `09-registry-reload`, `30-reload-and-restart`, `44-approval-gate` (none shows a task handover) |
 | 11 | Watches and views. | `04-watches`, `20-late-join`, `31-transcript` |
-| 12 | Forks, subagents, nested calls, compaction. | `02-forks`, `21-subagent-foreground`, `24-compaction` |
+| 12 | Forks, subagents, nested calls, compaction. | `02-forks`, `21-subagent-foreground`, `42-parallel-children`, `24-compaction` |
 
-**What to leave out at first.** These are optimisations or extras. Leaving them out changes no behaviour a caller can
-depend on:
+**What to leave out at first.** These are optimisations or extras. Leaving them out changes what a caller sees only
+at the edges (a watch would deliver whole values without operations, and a view its whole transcript):
 
 - Group commit. Use one storage call per commit.
 - Deferred commits. Store everything immediately; streaming is slower but correct.
@@ -123,11 +130,13 @@ Durability is a property you can only trust if you test the failures.
   not; a replay-unsafe tool is not rerun after either.
 - **A fake clock.** Sleeps, backoff, deadlines and expiry are untestable otherwise.
 - **A scripted fake model.** Upstream's examples use one that returns queued responses, so runs are deterministic.
-- **Invariants as properties.** Ids increase; publication order equals commit order; a terminal task has no live work
-  under it; a consumed signal key is never slept on again.
+- **Invariants as properties.** Ids increase; publication order equals commit order; when a task becomes terminal,
+  none of its ordinary owned work is live (background work below it may be); a consumed signal key is never slept on
+  again.
 - **Upstream's own bug list.** The design review of the parking feature recorded the subtle bugs it found. Each is a
   ready-made regression test:
-  - an early signal lost because delivery rejected a key that already had a value;
+  - a sleep rejected because its key already held a value, which broke early delivery (only a consumed or expired
+    key should reject a sleep; a repeated *delivery* is `duplicate` by design);
   - a signal write erased when another write replaced the whole task record in the same transaction;
   - a wake dispatched straight into the recovery-only phase, so a replay-unsafe tool could run twice;
   - wake-ups of gated calls lost across a restart;
@@ -136,6 +145,7 @@ Durability is a property you can only trust if you test the failures.
 ## 6.7 The traps upstream warns about
 
 Upstream's spec lists more than fifty. These are the ones most tied to durability and idempotency, in my own words.
+Number 19 comes from elsewhere in the spec and the README.
 
 1. **Work before a park can run twice.** Memoize the idempotency key before the external call.
 2. **`cancel` does not run for a first run cut off before it parked.** The key is the only way back to that work.
@@ -146,10 +156,12 @@ Upstream's spec lists more than fifty. These are the ones most tied to durabilit
 7. **Nothing slow inside a commit callback.** No outside calls, no nested commits, no waiting on other work. The line
    is serial, so this can deadlock.
 8. **Read records before the first record write** in a transaction.
-9. **Never change a value after handing it over**, and never change one you were handed.
+9. **Never change a value you were handed**, such as a snapshot or a watch value. Copy it first.
 10. **A watch skips intermediate states.** Facts that must not be missed go into the transcript.
 11. **A document that never stores a complete value** replays an ever-longer list of operations.
-12. **Stored names are a protocol.** Renaming a task kind, a document kind or a tool is a migration.
+12. **Stored names are a protocol.** A document kind cannot be renamed by a migration; it takes an explicit copy and
+    a retirement. By the rules of sections 1.12 and 2.8, a renamed task kind leaves its live tasks blocked, and a
+    renamed tool drops out of the selections that stored its old name.
 13. **Keep outcomes small.** Put ids in a task's result and the data in an entry or a longer-lived document. A
     task's own documents are retired when it ends.
 14. **Owned work holds its owner in `completing`.** Use background work when the owner should finish first.
@@ -159,7 +171,8 @@ Upstream's spec lists more than fifty. These are the ones most tied to durabilit
 18. **Loops built from hooks are not bounded by the turn limit.** A hook that asks for a fix run, which triggers the
     hook again, must bound itself.
 19. **Every process that opens one storage must share one clock.** Sleep deadlines are stored on it.
-20. **Retry transient storage failures inside the backend.** Above it, any storage error ends the Session.
+20. **Retry transient storage failures inside the backend.** Above it, any storage error other than an invalid or
+    cancelled read ends the Session.
 
 ## 6.8 Choices you are free to make differently
 
@@ -190,7 +203,7 @@ Paths are relative to the repository root at commit `5c0917b`. Section numbers a
 | Terms and required invariants | spec §1 |
 | Records, entries, context derivation | spec §2, §2.1 |
 | Documents | spec §3 |
-| Commits, the line, deferred commits | spec §4, §4.1, and `docs/group-commit.md` |
+| Commits, the line, deferred commits | spec §4, §4.1, and `packages/durable/docs/group-commit.md` |
 | Tasks, the effect sandwich, the scheduler, abort | spec §5.1 to §5.4 |
 | Structured concurrency | spec §5.5 |
 | Sleeping, wake-ups, signals | spec §5.6, §5.7 |

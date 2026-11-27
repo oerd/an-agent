@@ -6,14 +6,15 @@ the starting point for re-implementing the ideas in another language.
 | | |
 |---|---|
 | Upstream | `github.com/earendil-works/pi` (the older `badlogic/pi-mono` address redirects to it) |
-| Commit read | `5c0917b7a9c3a2ecc0fb3e8c75f98cb4f72bef35`, dated 2026-11-27 |
+| Commit read | `5c0917b7a9c3a2ecc0fb3e8c75f98cb4f72bef35`, dated 2026-11-27. The main branch advanced to `ccda1f7` while these notes were written; none of the newer commits touch the two packages. |
 | Packages | `packages/durable` is `@earendil-works/pi-durable` 1.6.1. `packages/chord` is `@earendil-works/chord` 1.6.1. |
 | Licence | MIT, © 2026 Earendil Inc. |
 
 ## The two packages in one paragraph each
 
-**`pi-durable`** is an agent harness in which nothing is shown before it is stored. Conversations, model turns, tool
-calls and application state are committed atomically to storage. Work is expressed as *durable tasks*: stored state
+**`pi-durable`** is an agent harness in which state is stored before it is shown. (The one exception is streamed
+progress, which is shown at once and stored within about a second.) Conversations, model turns, tool calls and
+application state are committed atomically to storage. Work is expressed as *durable tasks*: stored state
 machines that any later process can continue. If the process dies mid-turn, opening the storage again picks the work
 up where it stopped.
 
@@ -30,11 +31,12 @@ optionally share its database.
    ├─ pi-agent-core   in-memory agent loop     ├─ pi-durable   durable harness      chapters 1, 2, 4
    ├─ pi-tui, pi-codemode, pi-mcp              ├─ chord        object runtime       chapter 3
    └─ pi-ai           model providers          ├─ pi-env       tools on a remote machine
-                                               └─ pi-ai, pi-schema, pi-telemetry, pi-codemode
+                                               └─ pi-ai, pi-schema, pi-telemetry   (p2 also: pi-tui, pi-mcp, pi-codemode)
 ```
 
-The `pi` command that people install today does not use `pi-durable` or `chord`. Both are marked experimental
-upstream, and their APIs change between releases.
+The `pi` command that people install today does not use `pi-durable` or `chord`. `pi-durable` is marked experimental
+upstream. Chord's README carries no such mark, but its changelog lists breaking changes in almost every release, and
+its design document calls its API names working names.
 
 ## Chapters
 
@@ -49,20 +51,23 @@ upstream, and their APIs change between releases.
 
 ## The short version
 
-1. **Store first, then show.** Every change is an atomic commit, and only committed state is observable.
+1. **Store first, then show.** Every change is an atomic commit, stored before anyone can observe it. Streamed
+   progress is the one exception.
 2. **A durable task is a stored state machine.** Named phases; a JSON checkpoint replaced at each step; the record in
    storage is the truth and the running code is disposable.
 3. **A phase runs at least once.** After a crash it starts again from its first line, so every effect in it must be
    safe to repeat.
 4. **Idempotency is built from small pieces**: commit the intent first, keep a stable key in a first-writer-wins memo,
    hand that key to the outside service, and let request ids and signal keys absorb retries.
-5. **The harness reruns only what was declared safe to rerun.** Otherwise it reports the interruption to the model.
+5. **A tool call cut off by a crash is rerun only if the tool declared that safe.** Otherwise the harness reports the
+   interruption to the model.
 6. **Waiting is a stored state.** A task that waits for a time, a signal, or other tasks holds no process.
 7. **Work forms an ownership tree.** Stopping flows down; finishing waits for what is owned; cleanup runs from the
    leaves up.
 8. **Storage holds names, the program holds code.** Missing code blocks a task; it never destroys it.
 9. **Crashes are counted.** Work that kills its process every time ends visibly instead of looping.
-10. **Chord is optional for a port.** The harness needs six small modules from it.
+10. **The Chord runtime is optional for a port.** The harness needs six standalone modules from it, and only change
+    tracking is sizeable.
 
 ## How these notes were made
 
@@ -76,10 +81,14 @@ upstream, and their APIs change between releases.
   specification sections and the Chord documents were read by eight parallel reader agents, whose notes I merged.
   I checked the claims these chapters lean on most against the source, and resolved the one place where two readers
   disagreed.
+- **Fact-check.** Three independent checkers then compared every chapter with the upstream documents and source.
+  They confirmed the core account, including each step of the worked example, and found a few real errors and a
+  number of imprecise statements. All of their corrections are applied.
 - **Own words.** The chapters describe behaviour and reasons. Upstream identifiers are kept in `code font` so each
   term can be looked up. The pseudocode is language-neutral and is not translated upstream code.
-- **Limits.** This compresses roughly 27,000 lines of design documents. Edge cases are simplified. When a detail
-  matters, the upstream specification is the authority, and section 6.9 says where to look.
+- **Limits.** This compresses more than 20,000 lines of design documents. Edge cases are simplified. When a detail
+  matters, the upstream specification is the authority, and section 6.9 says where to look. Not read: Chord's
+  decision log, its benchmarks, its dependency-model book, and most of its per-slice specifications.
 
 ## On "clean room"
 

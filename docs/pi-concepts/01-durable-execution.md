@@ -27,7 +27,7 @@ can be observed. The vocabulary around it:
 
 | Term | Meaning |
 |---|---|
-| **Storage** | The persistence backend (memory, SQLite, append-only files, ...). It only promises atomic writes and ordered reads. |
+| **Storage** | The persistence backend (memory, SQLite, append-only files, ...). It promises atomic commits, ordered reads, and a source of ever-increasing ids. |
 | **Session** | One open storage plus the single queue through which every change goes. It owns conversations, transcript entries, tasks, submissions and documents. |
 | **Commit** | One atomic write. It can append transcript entries, replace task records, settle submissions and change documents together. Either all of it is stored or none. |
 | **Mutation line** | The queue itself. Commit callbacks run one at a time, in order. |
@@ -36,7 +36,8 @@ can be observed. The vocabulary around it:
 
 Three consequences shape everything else:
 
-1. **No observer sees a state a crash could take back.** If a UI showed "tool call started", that fact is in storage.
+1. **No observer sees a state a crash could take back.** If a UI showed the model's tool call, or a tool's result,
+   that entry is in storage.
 2. **A decision is one commit.** "Append the model's answer, create a task for each tool call in it, and mark myself
    waiting for those tasks" is stored together or not at all. There is no half-made decision to repair.
 3. **Side effects never run inside a commit.** A commit callback only reads and writes Session state. Calling a
@@ -45,7 +46,8 @@ Three consequences shape everything else:
 There is one sanctioned exception, the **deferred commit**. Streamed progress (partial answer text, running tool
 output) is cheap to lose, so it may be shown at once and stored within a bounded delay, about a second by default. A
 crash can lose that window and nothing else. A commit may be deferred only if it changes nothing but existing
-"keep only the latest value" documents; anything else in it makes it an ordinary commit.
+conversation documents of the simplest kind (they keep only their latest value, and a fork starts them fresh);
+anything else in it makes it an ordinary commit.
 
 ## 1.3 What a durable task is
 
@@ -64,7 +66,7 @@ A task has a **definition** (code, held by the running program) and a **record**
 
 | Record part | Purpose |
 |---|---|
-| id, conversation, `kind`, `version`, `input` | Identity. The input never changes. |
+| id, conversation, `kind`, `version`, `input` | Identity. The input is fixed at creation; only a version migration may rewrite it. |
 | `owner` | The task that owns this one, if any (section 1.9). |
 | `state` | A status, plus either the current **checkpoint** or the final **outcome**. |
 | `memos` | Small named values that keep their first value (section 1.6). |
@@ -131,11 +133,12 @@ Who may write which transition is strict:
   `pending` (at open, at close, at a code handover), the final step from `completing` to `terminal`, and the two
   outcomes no task writes for itself, `faulted` and `orphaned`.
 - **Whoever aborts**: only the abort mark.
+- **Whoever delivers a signal**: only a value stored under its key in the record (section 1.8).
 
 Nothing else can change a task's state. Other code stops a task by aborting it and reads its result by waiting for it.
 
 **The step rule.** Before every phase the scheduler looks at the committed record and applies the first rule that
-fits:
+fits. Rules 4 to 6 judge the phase that just returned, so they do not apply before an invocation's first phase.
 
 1. Parked or finished: end the invocation.
 2. The harness is closing: end the invocation and keep everything for the next open.
@@ -145,12 +148,13 @@ fits:
 6. The checkpoint did not change: the task is `faulted`.
 
 Rule 6 is the interesting one. A handler that returns without durable progress would be called again forever, so the
-system ends it instead. **Every phase must commit something or fail.**
+system ends it instead. **Every phase must commit a new state (a changed checkpoint, a park, or an outcome) or
+fail.** Writing only a memo, a document or a transcript entry does not count.
 
 ## 1.5 Why idempotency matters: a phase runs at least once
 
 After a crash, a task resumes at its last checkpoint, and the phase handler runs again *from its first line*.
-Everything between two commits can therefore run more than once.
+Everything the phase did since that checkpoint can therefore happen more than once.
 
 No design can prevent this. An external effect and the commit that records it are two separate actions, and no
 transaction spans your storage and someone else's API. A crash can fall between them. On restart the record says
@@ -189,7 +193,7 @@ code may run again.
 | **External idempotency key** | Hand the stable key to the outside service. | The service deduplicates: same key, same charge, same build. |
 | **Request id** | A caller-chosen id on a submission. | Submitting again with the same id returns the existing submission instead of a second one. |
 | **Signal key** | The name of one expected delivery. | The first value wins; a retried delivery is answered `duplicate`. |
-| **Find-or-create by key** | Nested tool calls and child tasks are identified by (owner, key); owned conversations are found through an owner index. | A rerun finds what it already started instead of starting it again. |
+| **Find-or-create by key** | A nested tool call is identified by (calling tool call, key); the key defaults to the call's position. A child task that a tool creates is found again if the tool gave it a key. Owned conversations are found through an owner index. | A rerun finds what it already started instead of starting it again. |
 | **Replay policy** | A tool declares whether a cut-off execution may be run again. | `safe`: the harness reruns it (at-least-once). Default `unsafe`: the harness never reruns it and writes an `interrupted` error result, so the model decides (at-most-once, reported). |
 | **Journal and deterministic replay** | Used only by the scripting tool ("code mode"): each result handed to the script is stored first, and a rerun feeds the stored results back in order. | A long script resumes without repeating its finished calls. |
 | **Restart limit** | A counter of consecutive crash cut-offs. | Work that kills its process every time ends visibly instead of looping forever. |
@@ -206,9 +210,9 @@ step is safe to repeat:
 
 | Code | When it runs again |
 |---|---|
-| A phase handler | After any crash or close before its next commit. |
-| A replay-safe tool's `execute` | After a crash, and after every wake from a park. |
-| A pre-execution gate (`beforeTool` hook) | On every wake of a call it parked, and when extensions change. |
+| A phase handler | After any crash or close before its next checkpoint. |
+| A tool's `execute` | After every wake from a park, for any tool. For a replay-safe tool, also after a crash or a close. |
+| Every pre-execution hook of a call (`beforeTool`) | For a call parked before intent: on each wake. A change of extensions and a reopen of the storage both wake it. |
 | Any hook | When a crash falls before the commit that would have used its answer. |
 | A tool's `cancel` | On every attempt of the abort handler. |
 | An abort handler | After a crash during an earlier attempt. |
@@ -218,8 +222,10 @@ calls after a rerun.
 
 ## 1.7 Waiting without a process: parking
 
-A phase never waits in memory for something slow. It commits a parked state and returns. The task then exists only as
-a record, and the process is free to do other work or to exit.
+A phase never waits for time in memory, and it does not have to hold a process while it waits for anything else. It
+commits a parked state and returns. The task then exists only as a record, and the process is free to do other work
+or to exit. (A few in-memory waits remain possible, such as a tool waiting for a nested call. Each holds its process
+for as long as it lasts.)
 
 | Parked state | Fields | Resumes when |
 |---|---|---|
@@ -290,7 +296,8 @@ started it. Owner links never change. Together they form one tree, and two rules
 **Owned work does not outlive its owner's finish.** A task that decides its outcome while work below it is still live
 is held as `completing`. It runs no more code. If its outcome is anything but success, the work below is aborted;
 if it is success, the work below is awaited. Only when everything below has ended does the task become `terminal`.
-A terminal record therefore guarantees that its subtree is finished.
+A terminal record therefore guarantees that the ordinary work it owned had ended by then. Background work below it is
+not covered, and new work can start later in a conversation it owned.
 
 Supporting pieces:
 
@@ -389,9 +396,9 @@ aborted with the reason `restart`, together with everything it owns.
 | `failed` | The task | It ran correctly and concluded that the job failed. Carries an error. |
 | `aborted` | The task's abort handler | It was asked to stop and cleaned up. |
 | `faulted` | The scheduler | The code broke the contract: it threw, made no progress, returned from the abort handler without an outcome, or hit the restart limit. |
-| `orphaned` | The scheduler | It was aborted while its code was unavailable. Nothing was cleaned up. |
+| `orphaned` | The scheduler | It was aborted while its code was unavailable. No task code ran, so effects it started outside may be left behind. |
 
-A terminal record keeps only the outcome. The checkpoint and memos are dropped. A result should be small, or a
+A terminal record keeps the task's identity, its input and the outcome. The checkpoint and memos are dropped. A result should be small, or a
 reference to a transcript entry that holds the real content.
 
 ## 1.14 Errors: three rules
@@ -401,7 +408,8 @@ reference to a transcript entry that holds the real content.
    is consistent. A request id finds anything that was already admitted.
 2. **An invalid read fails only that call.** A bad cursor or an unknown id is the caller's mistake.
 3. **Your code fails only its own unit.** A throwing phase faults that task. A throwing tool becomes an error result
-   for the model. A throwing hook is reported and skipped. A throwing commit callback rolls back that commit.
+   for the model. A throwing hook is reported and skipped, except a pre-execution tool hook, whose throw blocks the
+   call. A throwing commit callback rolls back that commit.
 
 ## 1.15 What it does not try to do
 

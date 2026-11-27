@@ -5,11 +5,12 @@ tool-calling agent out of that kernel. It is reference material; read chapter 4 
 
 ## 2.1 The layers
 
-Each layer knows nothing about the ones above it. A port can mirror the layering without mirroring any code.
+Each layer depends only on the ones below it. Upstream's code is not perfectly strict about that, but the separation
+is clear, and a port can mirror the layering without mirroring any code.
 
 | Layer | Owns | Does not know about |
 |---|---|---|
-| **Storage** | Atomic batches, id allocation, ordered scans. Several backends behind one contract. | What the records mean. |
+| **Storage** | Atomic batches, id allocation, ordered scans, replaying a document's operations. Several backends behind one contract. | Whether a write is a valid step. It trusts the Session for meaning. |
 | **Session** | The mutation line, transactions, documents in memory, publication. | Tasks running, agents, models. |
 | **Scheduler** | Reserving tasks, running invocations, the step rule, recovery at open, the abort cascade, restart counts, wake computation. | Task kinds. The harness hands it a few callbacks for its built-in kinds. |
 | **Harness** | Submissions and the inbox, the registry, resolving a conversation's agent, the system prompt, deriving model context, the views. | Provider specifics, which live in the model library. |
@@ -63,9 +64,15 @@ A **submission** is the durable form of "please do this". There are three types.
 | `write` | Append an entry without asking the model anything. |
 | `continue` | Start a run on the context as it is, with no new message. Used after a run that ended without an answer. |
 
-Its status moves `queued` → `placed` → `done`, or ends `unanswered` with a reason. An input that is `done` names both
-its own entry and the entry that answers it. `unanswered` reasons include `aborted`, `reset`, `model_error`,
-`no_model`, `interrupted`, `restart_limit`, `turn_limit`, `nothing_to_answer`, `stale` and `run_failed`.
+Each type has its own path through the statuses:
+
+- An input goes `queued`, then `placed` (its entry is in the transcript), then `done`. A `done` input names both its
+  own entry and the entry that answers it.
+- A write goes `queued`, then `done`. It is never `placed`.
+- A continue starts `placed` and is never queued.
+
+Any of them can instead end `unanswered` with a reason. Reasons include `aborted`, `reset`, `model_error`, `no_model`,
+`interrupted`, `restart_limit`, `turn_limit`, `nothing_to_answer`, `stale` and `run_failed`.
 
 **Idempotent admission.** A submission can carry a `requestId`. Admission checks it, per conversation, before writing
 anything. Submitting again with the same id returns the existing submission. A caller that timed out or crashed can
@@ -83,8 +90,10 @@ The caller can also ask for rejection instead (`whenBusy: "reject"`, `whenIdle: 
 
 | Boundary | When | Places |
 |---|---|---|
-| `postTools` | After a round of tool calls | Queued writes and steers. |
-| `final` | When the run has answered | Queued writes, steers and follow-ups. A follow-up starts the next run. |
+| `postTools` | After a round of tool calls | Every queued write, and the first queued steer. |
+| `final` | When the run has answered | Every queued write, the first queued steer and the first queued follow-up. A follow-up starts the next run. |
+
+"The first" is the default. Two settings make a boundary place every queued steer, or every queued follow-up, at once.
 
 A write that only shows something (a kind and data, nothing the model sees) is appended at once, even mid-run.
 
@@ -117,9 +126,10 @@ submit(input) ─▶ user entry
 | `prepare` | Checks there is a model and something to answer, checks context size, works out the system prompt. | No effect ran. It reruns. |
 | `request` | Sends the request, streams the answer, classifies the result in one commit. | The attempt counts as failed. Any stored partial becomes an aborted entry. |
 | `retry` | A durable sleep for the backoff, then back to `prepare`. | Nothing was running. |
-| `poll` | A durable sleep, then fetch a response the provider deferred. | The same handle is polled again; the request is not resent. |
+| `poll` | A durable sleep, then fetch a response the provider deferred. | If it died during the fetch, the attempt counts as failed and the retry polls the same handle; the request is not resent. If it was only asleep, nothing is charged. |
 | `tools` | Waits for the round's tool tasks, then ends the round. | The wait simply resumes. |
-| `afterTools`, `yield`, `finish`, `drain` | Wait for tasks that hooks asked for (section 2.9), then place queued input and end or continue the run. | The wait resumes. |
+| `afterTools`, `yield`, `drain` | Wait for tasks that hooks asked for (section 2.9), then place queued input and end or continue the run. | The wait resumes. |
+| `finish` | Asks the after-run hooks and creates the tasks they name. | It reruns and asks the hooks again; nothing had been created yet. |
 
 **The tool task** (`pi.tool`), one call:
 
@@ -230,7 +240,9 @@ search tool loads it, which keeps very large tool sets out of the prompt.
 | `aborted` | Stopped by its abort handler. |
 | `invalid_park` | The park broke a rule. |
 | `tool_error` | `execute` threw. |
-| `missing_result` | Never written by a tool task; invented during context derivation for a call with no result. |
+
+Separately, context derivation (section 2.3) invents an error result for a call that has none. That result is marked
+`missing_result`, is never stored, and is not written by any tool task.
 
 **The environment.** Built-in tools reach files and processes only through a per-call **execution environment** that
 the host builds from the conversation's id and working directory. The same tools therefore work against a local
@@ -258,8 +270,9 @@ are never stored; they are read again at each use, so a host can back them with 
 
 ## 2.9 Hooks
 
-A **hook** is a question a built-in task asks before it commits a decision. Handlers come from the selected
-extensions and run in extension order.
+A **hook** is a question a task asks extensions before it commits a decision. Hooks are a general feature of task
+definitions; the built-in tasks declare the ones below. Handlers come from the selected extensions and run in
+extension order.
 
 | Hook | Asked by | May answer |
 |---|---|---|
@@ -318,7 +331,7 @@ is how subagents work. Upstream shows three shapes:
 | Shape | How it works |
 |---|---|
 | **Foreground** | A tool creates a child conversation owned by its own task, submits the job to it, and waits. On a rerun it finds the same child through the owner index and the same submission through a request id derived from its task id. |
-| **Parked** | The same, but the tool submits with a notification target and sleeps on the built-in "submission settled" signal. No process is held while the child works. |
+| **Parked** | The same, but the tool submits with a notification target and sleeps on the built-in "submission settled" signal. The tool call holds no invocation of its own. A process is still needed while the child works, and none once the child is parked too. |
 | **Background** | A background task owns each child conversation, so the parent's Stop does not reach it. Separate reporter tasks deliver each message and post the answer back to the parent as a follow-up. |
 
 A child conversation starts as a copy of its owner's agent. The copy is made once and does not follow later changes.
