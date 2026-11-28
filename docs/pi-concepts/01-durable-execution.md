@@ -113,17 +113,20 @@ one of: *running* with a new checkpoint, *waiting*, *sleeping*, or *terminal* wi
 | `completing` | Its outcome is decided but work it owns is still live. It runs no more code. | no |
 | `terminal` | Finished. The record is the durable receipt of the outcome. | no |
 
-```text
-                reserve                      commit(next checkpoint)
-  pending ───────────────▶ running ◀─────────────────┐
-     ▲                        │  └────────────────────┘
-     │ reopen after a crash,  │
-     │ close, code handover   ├─ commit(waiting on tasks) ───────▶ waiting ──┐ reserve once ready
-     └────────────────────────┤                                              ├──▶ running
-                              ├─ commit(sleeping until/on signals) ▶ sleeping ┘   (records why it woke)
-                              │
-                              └─ commit(outcome) ──▶ completing ──▶ terminal
-                                                     (only while owned work is still live)
+```mermaid
+stateDiagram-v2
+  [*] --> pending: created
+  pending --> running: reserve
+  running --> running: commit the next checkpoint
+  running --> waiting: commit a wait on tasks
+  running --> sleeping: commit a sleep until a time or a signal
+  waiting --> running: reserve once ready, recording why it woke
+  sleeping --> running: reserve once ready, recording why it woke
+  running --> pending: reopen after a crash, close, or code handover
+  running --> terminal: commit an outcome
+  running --> completing: commit an outcome while owned work is still live
+  completing --> terminal: owned work has ended
+  terminal --> [*]
 ```
 
 Who may write which transition is strict:
@@ -171,11 +174,14 @@ small, visible, and survivable.
 
 The pattern that organises a step is the **effect sandwich**:
 
-```text
-commit the intent        (what I am about to do, and the key I will do it with)
-perform the effect       (outside any commit)
-commit the outcome       (or the next phase)
+```mermaid
+flowchart LR
+  intent["1. Commit the intent"] --> effect(["2. Perform the effect"])
+  effect --> outcome["3. Commit the outcome"]
 ```
+
+The intent records what is about to be done and the key it will be done with. The effect runs outside any commit. The
+last commit records the outcome, or moves to the next phase.
 
 A task found in an intent phase after a restart knows only that the effect *may* have happened. Its handler has three
 honest options: repeat the effect safely (because it is idempotent), ask the outside world (poll a handle it stored

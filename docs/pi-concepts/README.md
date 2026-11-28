@@ -24,15 +24,31 @@ optionally share its database.
 
 ## Where they sit in Pi
 
-```text
-  Shipped today                              Experimental, newer
-  ─────────────                              ───────────────────
-  pi  (the coding-agent command)             apps: p2 (prototype) and p3 (its successor)
-   ├─ pi-agent-core   in-memory agent loop     ├─ pi-durable   durable harness      chapters 1, 2, 4
-   ├─ pi-tui, pi-codemode, pi-mcp              ├─ chord        object runtime       chapter 3
-   └─ pi-ai           model providers          ├─ pi-env       tools on a remote machine
-                                               └─ pi-ai, pi-schema, pi-telemetry   (p2 also: pi-tui, pi-mcp, pi-codemode)
+```mermaid
+flowchart TB
+  subgraph shipped["Shipped today"]
+    pi["pi<br/>the command"]
+    core["pi-agent-core<br/>in-memory loop"]
+    pi --> core
+  end
+  subgraph newer["Experimental, newer"]
+    apps["apps p2 and p3"]
+    durable["pi-durable<br/>durable harness"]
+    chord["chord<br/>object runtime"]
+    env["pi-env<br/>remote tools"]
+    apps --> durable
+    apps --> chord
+    apps --> env
+    durable --> chord
+  end
+  ai["pi-ai<br/>model providers"]
+  core --> ai
+  durable --> ai
 ```
+
+An arrow means "is built on". `p2` is a prototype and `p3` its successor. Chapters 1, 2 and 4 cover `pi-durable`;
+chapter 3 covers `chord`. Small utility packages are left out of the picture: `pi-schema` and `pi-telemetry` on both
+sides, and `pi-tui`, `pi-codemode` and `pi-mcp` under the `pi` command and the `p2` app.
 
 The `pi` command that people install today does not use `pi-durable` or `chord`. `pi-durable` is marked experimental
 upstream. Chord's README carries no such mark, but its changelog lists breaking changes in almost every release, and

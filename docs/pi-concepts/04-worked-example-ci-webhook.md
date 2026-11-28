@@ -126,24 +126,27 @@ The script shows the builds (build-1 untouched, build-2 cancelled) and the abort
 
 ## The tool task's life, as one picture
 
-```text
- call ──commit intent──▶ execute ── side effect ──✕ process dies
-                            │
-                            │  reopen: running → pending, restarts = 1
-                            ▼
-                         execute   (recovery; policy "safe" twice → run again)
-                            │  same memo → same key → same build
-                            │  returns a park
-                            ▼
-                         parked    state: sleeping { signals: [ci-result/done], until: +2h }
-                            │            nothing runs; the process may exit
-                            │  signal delivered → reservation writes wake reason, consumes the key
-                            ▼
-                         execute   (intent now includes the wake)
-                            │  reads the signal → returns a result
-                            ▼
-                         terminal: completed   (result entry in the transcript)
+```mermaid
+stateDiagram-v2
+  [*] --> call
+  call --> execute: 1. commit intent
+  execute --> execute: 2. process dies, reopen, run again
+  execute --> parked: 3. returns a park
+  parked --> execute: 4. signal delivered
+  execute --> terminal: 5. returns a result
+  terminal --> [*]
 ```
+
+The states are the tool task's checkpoints, and the numbers give the order of events in the script:
+
+1. Intent is committed before the side effect happens.
+2. On reopen the task goes from *running* to *pending* with one restart counted. Both the stored and the current
+   policy say `safe`, so `execute` runs again, and the same memo gives the same key and the same build.
+3. The task is now *sleeping* on the signal key `ci-result/done`, with a deadline in two hours. Nothing runs, and the
+   process may exit.
+4. The reservation records the wake reason and consumes the key. The new intent includes the wake.
+5. `execute` reads the signal and returns a result. The task is *completed*, and the result entry is in the
+   transcript.
 
 ## What each step teaches
 

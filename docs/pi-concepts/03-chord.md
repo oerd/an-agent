@@ -44,10 +44,12 @@ on Chord's store, and an adapter that reads a Chord registry.)
 Delta is what turns "edit this document" into a compact list of operations that storage can append and a remote copy
 can apply.
 
-```text
-tracker.value ─▶ begin change ─▶ edit the draft ─▶ prepare ─▶ adopt
-                                                      │           │
-                                 (base, new value, operations)    swaps the tracker's value; nothing else changes it
+```mermaid
+flowchart LR
+  value["tracker.value"] --> change["begin change"]
+  change --> draft["edit the draft"]
+  draft --> prepare["prepare"]
+  prepare --> adopt["adopt"]
 ```
 
 - A **tracker** is the authority for one JSON value. It always holds the latest adopted revision.
@@ -83,13 +85,15 @@ deferred commits.
 
 ## 3.3 The model in ten terms
 
-```text
-   client (browser tab) ──┐
-   client (terminal)  ────┤ links
-                          ▼
-                       server ──route──▶ worker  (one per address, for example one per session)
-                                         worker  ...
+```mermaid
+flowchart TD
+  tab["client<br/>browser tab"] -- link --> server["server"]
+  terminal["client<br/>terminal"] -- link --> server
+  server -- route --> worker1["worker<br/>one per address"]
+  server -- route --> worker2["worker<br/>..."]
 ```
+
+There is one worker per address, for example one per session.
 
 1. **Host.** One participant: a process, a tab, a terminal. A *server* and its *workers* have addresses; *clients*
    do not, so nothing routes to them.

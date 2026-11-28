@@ -112,11 +112,22 @@ A run is **not one task**. Each turn is its own generation task. The run's ident
 `run` field that names the generation currently responsible and the inputs it must settle. When a turn's tool calls
 finish, the generation hands that field to a successor generation.
 
-```text
-submit(input) ─▶ user entry
-  generation ─▶ (system entry if the prompt changed) ─▶ assistant entry with tool calls
-      tool task × n ─▶ tool-result entry × n          (owned by the generation, which waits for them)
-  generation ─▶ assistant entry (the answer) ─▶ submission done
+```mermaid
+sequenceDiagram
+  participant H as Host
+  participant G1 as Generation task, turn 1
+  participant TT as Tool tasks, one per call
+  participant G2 as Generation task, turn 2
+  participant T as Transcript
+  H->>T: submit(input) appends the user entry
+  G1->>T: system entry, only if the prompt changed
+  G1->>T: assistant entry with tool calls
+  G1->>TT: creates them, owns them, waits for them
+  TT->>T: tool-result entry, one per call
+  TT-->>G1: all have ended
+  G1->>G2: hands over the run
+  G2->>T: assistant entry with the answer
+  G2-->>H: the submission is done
 ```
 
 **The generation task** (`pi.generation`), one turn:
@@ -178,11 +189,25 @@ for structured output, a replay policy, a `cancel` function, who may call it, an
 
 **The call pipeline.**
 
-```text
-check the tool was offered ─▶ validate arguments ─▶ beforeTool hooks ─▶ validate again
-   ─▶ COMMIT INTENT (final arguments + replay policy)
-   ─▶ build the environment ─▶ execute ─▶ afterTool hooks ─▶ COMMIT RESULT
+```mermaid
+flowchart LR
+  subgraph before["Before intent"]
+    direction TB
+    offered["check the tool<br/>was offered"] --> validate1["validate arguments"]
+    validate1 --> hooks["beforeTool hooks"]
+    hooks --> validate2["validate again"]
+  end
+  intent[["COMMIT INTENT"]]
+  subgraph after["After intent"]
+    direction TB
+    env["build the<br/>environment"] --> run["execute"]
+    run --> afterHooks["afterTool hooks"]
+  end
+  result[["COMMIT RESULT"]]
+  before --> intent --> after --> result
 ```
+
+The intent commit stores the final arguments and the replay policy.
 
 **Result channels.** A result is more than text:
 
