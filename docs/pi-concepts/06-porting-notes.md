@@ -144,7 +144,7 @@ Durability is a property you can only trust if you test the failures.
 
 ## 6.7 The traps upstream warns about
 
-Upstream's spec lists more than fifty. These are the ones most tied to durability and idempotency, in my own words.
+Upstream's spec lists more than fifty. These are the ones most tied to durability and idempotency, restated here.
 Number 19 comes from elsewhere in the spec and the README.
 
 1. **Work before a park can run twice.** Memoize the idempotency key before the external call.

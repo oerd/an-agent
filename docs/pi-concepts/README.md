@@ -92,11 +92,11 @@ its design document calls its API names working names.
 - **Sources.** The package READMEs; the durable specification (`packages/durable/docs/spec.md`, about 7,300 lines,
   which upstream calls normative); upstream's design books for parking and for group commit; Chord's design, tutorial,
   store and jobs documents; and the examples of both packages.
-- **Division of reading.** I read the durable README, the core of the specification (terms, commits, tasks,
-  submissions, the tool task, the storage interface) and the examples described here directly. The remaining
-  specification sections and the Chord documents were read by eight parallel reader agents, whose notes I merged.
-  I checked the claims these chapters lean on most against the source, and resolved the one place where two readers
-  disagreed.
+- **Division of reading.** The durable README, the core of the specification (terms, commits, tasks, submissions,
+  the tool task, the storage interface) and the examples described here were read directly. The remaining
+  specification sections and the Chord documents were read by eight parallel reader agents, and their notes were
+  merged. The claims these chapters lean on most were then checked against the source, and the one place where two
+  readers disagreed was resolved.
 - **Fact-check.** Three independent checkers then compared every chapter with the upstream documents and source.
   They confirmed the core account, including each step of the worked example, and found a few real errors and a
   number of imprecise statements. All of their corrections are applied.
